@@ -53,7 +53,7 @@ function cleanNoPunctuation(text = "") {
     .trim();
 }
 
-// استخراج لیست کلیدها از Variable محیطی ورکر (پشتیبانی از JSON array یا متن جداشده با کاما/خط جدید)
+// استخراج لیست کلیدها از Variable یا Secret محیطی ورکر
 function parseGeminiKeys(envValue) {
   if (!envValue) return [];
 
@@ -71,7 +71,7 @@ function parseGeminiKeys(envValue) {
         return parsed.map((k) => String(k).trim()).filter(Boolean);
       }
     } catch {
-      // اگر JSON معتبر نبود، به حالت متنی ادامه می‌دهد
+      // ادامه به حالت رشته‌ای
     }
   }
 
@@ -95,12 +95,13 @@ function getRotatedKeys(keys) {
 async function callGeminiWithRotation(userMessage, apiKeys, systemInstruction) {
   const orderedKeys = getRotatedKeys(apiKeys);
   if (orderedKeys.length === 0) {
-    throw new Error("هیچ کلید Gemini در متغیر محیطی GEMINI_API_KEYS یافت نشد");
+    throw new Error("متغیر GEMINI_API_KEYS خالی یا تنظیم نشده است");
   }
 
-  let lastError = null;
+  const errors = [];
 
-  for (const apiKey of orderedKeys) {
+  for (let i = 0; i < orderedKeys.length; i++) {
+    const apiKey = orderedKeys[i];
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(
         apiKey
@@ -134,7 +135,14 @@ async function callGeminiWithRotation(userMessage, apiKeys, systemInstruction) {
 
       if (!response.ok) {
         const errText = await response.text();
-        lastError = new Error(`Gemini HTTP ${response.status}: ${errText}`);
+        let shortMsg = errText;
+        try {
+          const parsedErr = JSON.parse(errText);
+          shortMsg = parsedErr?.error?.message || errText;
+        } catch {
+          // متن خام باقی می‌ماند
+        }
+        errors.push(`کلید ${i + 1} کد ${response.status} ${String(shortMsg).slice(0, 120)}`);
         continue;
       }
 
@@ -146,24 +154,25 @@ async function callGeminiWithRotation(userMessage, apiKeys, systemInstruction) {
           .trim() || "";
 
       if (!rawReply) {
-        lastError = new Error("پاسخ خالی از Gemini دریافت شد");
+        const blockReason = data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || "پاسخ خالی";
+        errors.push(`کلید ${i + 1} بدون متن ${blockReason}`);
         continue;
       }
 
       return cleanNoPunctuation(rawReply);
     } catch (err) {
-      lastError = err;
+      errors.push(`کلید ${i + 1} خطای شبکه ${String(err?.message || err).slice(0, 120)}`);
     }
   }
 
-  throw lastError || new Error("همه کلیدهای Gemini با خطا مواجه شدند");
+  throw new Error(errors.join(" | ") || "همه کلیدها خطا دادند");
 }
 
 async function sendTelegramMessage(botToken, chatId, text, replyToMessageId = null) {
   const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
   const payload = {
     chat_id: chatId,
-    text
+    text: String(text || "خطای نامشخص").slice(0, 4000)
   };
   if (replyToMessageId) {
     payload.reply_to_message_id = replyToMessageId;
@@ -182,6 +191,10 @@ export default {
       return new Response("Ali Akbar Telegram Bot Worker is running.", { status: 200 });
     }
 
+    let chatId = null;
+    let messageId = null;
+    const botToken = configData?.telegramBotToken;
+
     try {
       const update = await request.json();
       const message = update?.message || update?.edited_message;
@@ -189,11 +202,9 @@ export default {
         return new Response("OK", { status: 200 });
       }
 
-      const botToken = configData.telegramBotToken;
-      const apiKeys = parseGeminiKeys(env.GEMINI_API_KEYS);
-      const chatId = message.chat.id;
-      const chatType = message.chat.type;
-      const messageId = message.message_id;
+      chatId = message.chat?.id;
+      const chatType = message.chat?.type;
+      messageId = message.message_id;
       const text = message.text;
 
       if (chatType === "private") {
@@ -207,7 +218,7 @@ export default {
       }
 
       if (chatType === "group" || chatType === "supergroup") {
-        const botIdFromToken = Number(botToken.split(":")[0]);
+        const botIdFromToken = Number(String(botToken || "").split(":")[0]);
         const isReplyToBot = Boolean(
           message.reply_to_message &&
             message.reply_to_message.from &&
@@ -218,21 +229,38 @@ export default {
           return new Response("Ignored", { status: 200 });
         }
 
-        const moodRoll = Math.random();
-        const moodNote =
-          moodRoll < 0.2
-            ? "\nالان حوصله نداری و خیلی زود از کوره در می روی"
-            : "";
+        try {
+          const apiKeys = parseGeminiKeys(env?.GEMINI_API_KEYS);
+          const moodRoll = Math.random();
+          const moodNote =
+            moodRoll < 0.2
+              ? "\nالان حوصله نداری و خیلی زود از کوره در می روی"
+              : "";
 
-        const finalSystemPrompt = `${personaPrompt}${moodNote}`;
-        const replyText = await callGeminiWithRotation(text, apiKeys, finalSystemPrompt);
+          const finalSystemPrompt = `${personaPrompt}${moodNote}`;
+          const replyText = await callGeminiWithRotation(text, apiKeys, finalSystemPrompt);
 
-        await sendTelegramMessage(botToken, chatId, replyText, messageId);
+          await sendTelegramMessage(botToken, chatId, replyText, messageId);
+        } catch (geminiErr) {
+          const errorReport = cleanNoPunctuation(
+            `ارور در جواب دادن بات ${String(geminiErr?.message || geminiErr)}`
+          );
+          await sendTelegramMessage(botToken, chatId, errorReport, messageId);
+        }
       }
 
       return new Response("OK", { status: 200 });
     } catch (error) {
-      console.error("Worker error:", error);
+      if (botToken && chatId) {
+        try {
+          const fatalReport = cleanNoPunctuation(
+            `ارور کل ورکر ${String(error?.message || error)}`
+          );
+          await sendTelegramMessage(botToken, chatId, fatalReport, messageId);
+        } catch {
+          // خطای ارسال پیام خطا
+        }
+      }
       return new Response("Error", { status: 500 });
     }
   }
