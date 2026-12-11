@@ -1,7 +1,7 @@
 import configData from "../api/config.json";
 import personaPrompt from "../prompt/persona.txt";
 
-const GEMINI_MODEL = "gemini-2.5-flash"; // در صورت نیاز قابل تغییر به مدل فعال حساب شما
+const GEMINI_MODEL = "gemini-2.5-flash";
 
 // کلمات کلیدی فارسی و انگلیسی معادل دکتر یا بات
 const TRIGGER_KEYWORDS = [
@@ -41,7 +41,6 @@ function shouldTriggerInGroup(text, isReplyToBot) {
 
   return TRIGGER_KEYWORDS.some((kw) => {
     const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    // تطبیق کلمه یا عبارت با مرز مناسب
     const regex = new RegExp(`(^|[^a-zA-Z0-9\u0600-\u06FF])${escaped}([^a-zA-Z0-9\u0600-\u06FF]|$)`, "i");
     return regex.test(normalized);
   });
@@ -52,6 +51,34 @@ function cleanNoPunctuation(text = "") {
     .replace(PUNCTUATION_REGEX, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+// استخراج لیست کلیدها از Variable محیطی ورکر (پشتیبانی از JSON array یا متن جداشده با کاما/خط جدید)
+function parseGeminiKeys(envValue) {
+  if (!envValue) return [];
+
+  if (Array.isArray(envValue)) {
+    return envValue.map((k) => String(k).trim()).filter(Boolean);
+  }
+
+  const raw = String(envValue).trim();
+  if (!raw) return [];
+
+  if (raw.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.map((k) => String(k).trim()).filter(Boolean);
+      }
+    } catch {
+      // اگر JSON معتبر نبود، به حالت متنی ادامه می‌دهد
+    }
+  }
+
+  return raw
+    .split(/[\n,]+/)
+    .map((k) => k.trim())
+    .filter(Boolean);
 }
 
 // ساخت لیست چرخشی شروع‌شده از یک ایندکس رندوم
@@ -68,7 +95,7 @@ function getRotatedKeys(keys) {
 async function callGeminiWithRotation(userMessage, apiKeys, systemInstruction) {
   const orderedKeys = getRotatedKeys(apiKeys);
   if (orderedKeys.length === 0) {
-    throw new Error("هیچ کلید Gemini در api/config.json یافت نشد");
+    throw new Error("هیچ کلید Gemini در متغیر محیطی GEMINI_API_KEYS یافت نشد");
   }
 
   let lastError = null;
@@ -108,7 +135,7 @@ async function callGeminiWithRotation(userMessage, apiKeys, systemInstruction) {
       if (!response.ok) {
         const errText = await response.text();
         lastError = new Error(`Gemini HTTP ${response.status}: ${errText}`);
-        continue; // تلاش با کلید بعدی
+        continue;
       }
 
       const data = await response.json();
@@ -150,7 +177,7 @@ async function sendTelegramMessage(botToken, chatId, text, replyToMessageId = nu
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     if (request.method !== "POST") {
       return new Response("Ali Akbar Telegram Bot Worker is running.", { status: 200 });
     }
@@ -163,13 +190,12 @@ export default {
       }
 
       const botToken = configData.telegramBotToken;
-      const apiKeys = configData.geminiApiKeys;
+      const apiKeys = parseGeminiKeys(env.GEMINI_API_KEYS);
       const chatId = message.chat.id;
-      const chatType = message.chat.type; // "private", "group", "supergroup"
+      const chatType = message.chat.type;
       const messageId = message.message_id;
       const text = message.text;
 
-      // اگر پیام خصوصی (PV) باشد
       if (chatType === "private") {
         await sendTelegramMessage(
           botToken,
@@ -180,7 +206,6 @@ export default {
         return new Response("OK", { status: 200 });
       }
 
-      // اگر پیام در گروه یا سوپرگروه باشد
       if (chatType === "group" || chatType === "supergroup") {
         const botIdFromToken = Number(botToken.split(":")[0]);
         const isReplyToBot = Boolean(
@@ -193,7 +218,6 @@ export default {
           return new Response("Ignored", { status: 200 });
         }
 
-        // شانس کوتاه و عصبی شدن تصادفی علی اکبر
         const moodRoll = Math.random();
         const moodNote =
           moodRoll < 0.2
