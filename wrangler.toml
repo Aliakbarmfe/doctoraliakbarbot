@@ -6,3 +6,6 @@ rules = [
   { type = "Text", globs = ["prompt/**/*.txt"], fallthrough = true },
   { type = "Data", globs = ["api/**/*.json"], fallthrough = true }
 ]
+
+[vars]
+GEMINI_API_KEYS = ""
