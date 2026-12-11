@@ -1,7 +1,7 @@
 import configData from "../api/config.json";
 import personaPrompt from "../prompt/persona.txt";
 
-const GEMINI_MODEL = "gemini-2.5-flash";
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 // کلمات کلیدی فارسی و انگلیسی معادل دکتر یا بات
 const TRIGGER_KEYWORDS = [
